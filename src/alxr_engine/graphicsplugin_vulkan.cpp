@@ -2657,6 +2657,18 @@ struct VulkanGraphicsPlugin : public IGraphicsPlugin {
 #ifdef VK_KHR_shader_expect_assume
         VK_KHR_SHADER_EXPECT_ASSUME_EXTENSION_NAME,
 #endif
+#ifdef VK_KHR_shader_maximal_reconvergence
+        VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME,
+#endif
+#ifdef VK_KHR_maintenance9
+        VK_KHR_MAINTENANCE_9_EXTENSION_NAME,
+#endif
+#ifdef VK_KHR_maintenance11
+        VK_KHR_MAINTENANCE_11_EXTENSION_NAME,
+#endif
+#ifdef VK_KHR_unified_image_layouts
+        VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME,
+#endif
         VK_KHR_VIDEO_MAINTENANCE_1_EXTENSION_NAME,
 #ifdef VK_KHR_video_maintenance2
         VK_KHR_VIDEO_MAINTENANCE_2_EXTENSION_NAME,

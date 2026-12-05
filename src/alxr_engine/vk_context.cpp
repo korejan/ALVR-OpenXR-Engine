@@ -293,6 +293,51 @@ bool VkContext::GetRequiredDeviceFeatures(ALXR::Vk::DeviceFeatures& requiredFeat
     }
 #endif
 
+#ifdef VK_KHR_shader_maximal_reconvergence
+    if (IsDeviceExtEnabled(VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME)) {
+        auto& dstMaximalReconvergence = requiredFeatures.maximalReconvergence;
+        const auto& srcMaximalReconvergence = supportedFeatures.maximalReconvergence;
+        dstMaximalReconvergence.shaderMaximalReconvergence = srcMaximalReconvergence.shaderMaximalReconvergence;
+    }
+    else {
+        VkChainUnlink(requiredFeatures.features2, requiredFeatures.maximalReconvergence);
+    }
+#endif
+
+#ifdef VK_KHR_maintenance9
+    if (IsDeviceExtEnabled(VK_KHR_MAINTENANCE_9_EXTENSION_NAME)) {
+        auto& dstMaintenance9 = requiredFeatures.maintenance9;
+        const auto& srcMaintenance9 = supportedFeatures.maintenance9;
+        dstMaintenance9.maintenance9 = srcMaintenance9.maintenance9;
+    }
+    else {
+        VkChainUnlink(requiredFeatures.features2, requiredFeatures.maintenance9);
+    }
+#endif
+
+#ifdef VK_KHR_maintenance11
+    if (IsDeviceExtEnabled(VK_KHR_MAINTENANCE_11_EXTENSION_NAME)) {
+        auto& dstMaintenance11 = requiredFeatures.maintenance11;
+        const auto& srcMaintenance11 = supportedFeatures.maintenance11;
+        dstMaintenance11.maintenance11 = srcMaintenance11.maintenance11;
+    }
+    else {
+        VkChainUnlink(requiredFeatures.features2, requiredFeatures.maintenance11);
+    }
+#endif
+
+#ifdef VK_KHR_unified_image_layouts
+    if (IsDeviceExtEnabled(VK_KHR_UNIFIED_IMAGE_LAYOUTS_EXTENSION_NAME)) {
+        auto& dstUnifiedImageLayouts = requiredFeatures.unifiedImageLayouts;
+        const auto& srcUnifiedImageLayouts = supportedFeatures.unifiedImageLayouts;
+        dstUnifiedImageLayouts.unifiedImageLayouts = srcUnifiedImageLayouts.unifiedImageLayouts;
+        dstUnifiedImageLayouts.unifiedImageLayoutsVideo = srcUnifiedImageLayouts.unifiedImageLayoutsVideo;
+    }
+    else {
+        VkChainUnlink(requiredFeatures.features2, requiredFeatures.unifiedImageLayouts);
+    }
+#endif
+
 #ifdef VK_KHR_workgroup_memory_explicit_layout
     if (IsDeviceExtEnabled(VK_KHR_WORKGROUP_MEMORY_EXPLICIT_LAYOUT_EXTENSION_NAME)) {
         auto& dstExplicitMemLayout = requiredFeatures.explicitMemLayout;
@@ -403,6 +448,18 @@ void DeviceFeatures::InitNextPtrs(const DeviceFeatures* const src /*= nullptr*/)
 #endif
 #ifdef VK_KHR_shader_expect_assume
     DF_SET_NEXT_PTR(expectAssume);
+#endif
+#ifdef VK_KHR_shader_maximal_reconvergence
+    DF_SET_NEXT_PTR(maximalReconvergence);
+#endif
+#ifdef VK_KHR_maintenance9
+    DF_SET_NEXT_PTR(maintenance9);
+#endif
+#ifdef VK_KHR_maintenance11
+    DF_SET_NEXT_PTR(maintenance11);
+#endif
+#ifdef VK_KHR_unified_image_layouts
+    DF_SET_NEXT_PTR(unifiedImageLayouts);
 #endif
 #ifdef VK_KHR_workgroup_memory_explicit_layout
     DF_SET_NEXT_PTR(explicitMemLayout);
