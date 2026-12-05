@@ -27,6 +27,14 @@ inline void VkChainUnlink(Tp& root, Tq& toUnlink) {
         rootB = rootB->pNext;
     }
 }
+
+inline bool IsInVkChain(const void* const root, const void* const node) {
+    for (auto it = reinterpret_cast<const VkBaseInStructure*>(root); it != nullptr; it = it->pNext) {
+        if (it == node)
+            return true;
+    }
+    return false;
+}
 }
 
 void VkContext::InitExtFunctions() {
@@ -388,20 +396,23 @@ bool VkContext::GetRequiredDeviceFeatures(ALXR::Vk::DeviceFeatures& requiredFeat
 }
 
 #ifndef DF_SET_NEXT_PTR
-#define DF_SET_NEXT_PTR(ft)                     \
-        ft.pNext = nullptr;                     \
-        if (src == nullptr || src->ft.pNext) {  \
-            ft.pNext = nextptr;                 \
-            nextptr = &ft;                      \
+#define DF_SET_NEXT_PTR(ft)                                     \
+        ft.pNext = nullptr;                                     \
+        if (src == nullptr || IsInVkChain(srcRoot, &src->ft)) { \
+            ft.pNext = nextptr;                                 \
+            nextptr = &ft;                                      \
         }
 #endif
 
 void DeviceProperties::InitNextPtrs(const DeviceProperties* src /*= nullptr*/) {
+    const void* const srcRoot = src ? &src->properties : nullptr;
     void* nextptr = &multiview;
     DF_SET_NEXT_PTR(properties);
 }
 
 void DeviceFeatures::InitNextPtrs(const DeviceFeatures* const src /*= nullptr*/) {
+
+    const void* const srcRoot = src ? &src->features2 : nullptr;
 
 #if (defined(VK_VERSION_1_3) || defined(VK_VERSION_1_2))
     void* nextptr = nullptr;
