@@ -2687,7 +2687,7 @@ struct VulkanGraphicsPlugin : public IGraphicsPlugin {
 
         /* Video encoding / decoding */
         VK_KHR_VIDEO_QUEUE_EXTENSION_NAME,
-        VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME,
+        //VK_KHR_VIDEO_ENCODE_QUEUE_EXTENSION_NAME,
         VK_KHR_VIDEO_DECODE_QUEUE_EXTENSION_NAME,
         //VK_KHR_VIDEO_ENCODE_H264_EXTENSION_NAME,
         VK_KHR_VIDEO_DECODE_H264_EXTENSION_NAME,
@@ -4892,9 +4892,14 @@ struct VulkanGraphicsPlugin : public IGraphicsPlugin {
             .pNext = nullptr,
             .conversion = m_videoStreamLayout.ycbcrSamplerConversion,
         };
+        const VkImageViewUsageCreateInfo viewUsageInfo{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+            .pNext = &ycbcrConverInfo,
+            .usage = VK_IMAGE_USAGE_SAMPLED_BIT,
+        };
         const VkImageViewCreateInfo viewInfo{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-            .pNext = &ycbcrConverInfo,
+            .pNext = &viewUsageInfo,
             .image = newVideoTex.texture.texImage,
             .viewType = VK_IMAGE_VIEW_TYPE_2D,
             .format = format,
