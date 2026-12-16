@@ -30,15 +30,13 @@ struct LatencyManager
 	);
 	void OnTimeSyncRecieved(const TimeSync& timeSync);
 
-	inline void SubmitAndSync(const std::uint64_t frameIndex, const bool reRenderOnly = false)
+	// Also for a frame shown again: its figures are resent, as the server takes them as they are.
+	inline void SubmitAndSync(const std::uint64_t frameIndex)
 	{
 		if (frameIndex == std::uint64_t(-1))
 			return;
 		LatencyCollector::Instance().submit(frameIndex);
-		if (reRenderOnly)
-			SendFrameReRenderTimeSync();
-		else
-			SendTimeSync();
+		SendTimeSync();
 	}
 
 	inline void ResetAll() {
@@ -72,7 +70,6 @@ private:
 		const std::uint32_t toPacketCounter
 	);
 	void SendTimeSync();
-	void SendFrameReRenderTimeSync();
 
 	CallbackCtx m_callbackCtx {
 		.sendFn = nullptr,

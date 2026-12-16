@@ -129,31 +129,3 @@ void LatencyManager::SendTimeSync() {
     timeSync.clientTime = GetSystemTimestampUs();
     m_callbackCtx.timeSyncSendFn(&timeSync);
 }
-
-void LatencyManager::SendFrameReRenderTimeSync() {
-    if (m_callbackCtx.timeSyncSendFn == nullptr)
-        return;
-    TimeSync timeSync
-    {
-        .type = ALVR_PACKET_TYPE_TIME_SYNC,
-        .mode = 0,
-        .sequence = ++m_timeSyncSequence,
-
-        .packetsLostTotal = LatencyCollector::Instance().getPacketsLostTotal(),
-        .packetsLostInSecond = LatencyCollector::Instance().getPacketsLostInSecond(),
-
-        .averageDecodeLatency = 0,
-        .averageTotalLatency = 0,
-        .averageSendLatency = 0,
-        .averageTransportLatency = 0,        
-        .idleTime = 0,
-                
-        .fecFailureInSecond = LatencyCollector::Instance().getFecFailureInSecond(),
-        .fecFailureTotal = LatencyCollector::Instance().getFecFailureTotal(),
-        .fecFailure = false,
-
-        .fps = LatencyCollector::Instance().getFramesInSecond()
-    };
-    timeSync.clientTime = GetSystemTimestampUs();
-    m_callbackCtx.timeSyncSendFn(&timeSync);
-}
