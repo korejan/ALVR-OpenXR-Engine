@@ -1,5 +1,6 @@
 #include "latency_collector.h"
 #include <chrono>
+#include <utility>
 
 namespace {
 #if 0//def __linux__
@@ -28,16 +29,19 @@ namespace {
         return duration_cast<microsecondsU64>(ClockType::now().time_since_epoch()).count();
     }
     inline void FrameLog(...) {}
+
+    inline std::uint64_t currentSecond() {
+        return getTimestampUs() / USECS_IN_SEC;
+    }
 }
 
 LatencyCollector LatencyCollector::m_Instance;
 
 LatencyCollector::LatencyCollector()
-: m_StatisticsTime(getTimestampUs() / USECS_IN_SEC) {
+: m_StatisticsTime(currentSecond()) {
 }
 
 LatencyCollector::FrameTimestamp &LatencyCollector::getFrame(uint64_t frameIndex) {
-    std::scoped_lock<std::mutex> lock(m_framesMutex);
     if (m_Frames.size() > MAX_FRAMES) {
         m_Frames.erase(m_Frames.cbegin());
     }
@@ -50,56 +54,64 @@ void LatencyCollector::setTotalLatency(uint32_t latency) {
     if (latency < 2e5)
         m_ServerTotalLatency.store(latency * 0.05 + m_ServerTotalLatency.load() * 0.95);
 }
+template <typename SetTime>
+void LatencyCollector::stamp(const uint64_t frameIndex, SetTime &&setTime) {
+    const auto now = getTimestampUs();
+    std::scoped_lock<std::mutex> lock(m_framesMutex);
+    setTime(getFrame(frameIndex), now);
+}
 void LatencyCollector::tracking(uint64_t frameIndex) {
-    getFrame(frameIndex).tracking = getTimestampUs();
+    stamp(frameIndex, [](auto &frame, const uint64_t now) { frame.tracking = now; });
 }
 void LatencyCollector::estimatedSent(uint64_t frameIndex, uint64_t offset) {
-    getFrame(frameIndex).estimatedSent = getTimestampUs() + offset;
+    stamp(frameIndex, [offset](auto &frame, const uint64_t now) { frame.estimatedSent = now + offset; });
 }
 void LatencyCollector::received(uint64_t frameIndex) {
-    getFrame(frameIndex).received = getTimestampUs(); // Round trip
+    stamp(frameIndex, [](auto &frame, const uint64_t now) { frame.received = now; }); // Round trip
 }
 void LatencyCollector::receivedFirst(uint64_t frameIndex) {
-    getFrame(frameIndex).receivedFirst = getTimestampUs();
+    stamp(frameIndex, [](auto &frame, const uint64_t now) {
+        // A late packet of a frame that was already received must not move its start time.
+        if (frame.receivedFirst == 0)
+            frame.receivedFirst = now;
+    });
 }
 void LatencyCollector::receivedLast(uint64_t frameIndex) {
-    getFrame(frameIndex).receivedLast = getTimestampUs();
+    stamp(frameIndex, [](auto &frame, const uint64_t now) { frame.receivedLast = now; });
 }
 void LatencyCollector::decoderInput(uint64_t frameIndex) {
-    getFrame(frameIndex).decoderInput = getTimestampUs();
+    stamp(frameIndex, [](auto &frame, const uint64_t now) { frame.decoderInput = now; });
 }
 void LatencyCollector::decoderOutput(uint64_t frameIndex) {
-    getFrame(frameIndex).decoderOutput = getTimestampUs();
+    stamp(frameIndex, [](auto &frame, const uint64_t now) { frame.decoderOutput = now; });
 }
 void LatencyCollector::rendered1(uint64_t frameIndex) {
-    getFrame(frameIndex).rendered1 = getTimestampUs();
+    stamp(frameIndex, [](auto &frame, const uint64_t now) { frame.rendered1 = now; });
 }
 void LatencyCollector::rendered2(uint64_t frameIndex) {
-    getFrame(frameIndex).rendered2 = getTimestampUs();
+    stamp(frameIndex, [](auto &frame, const uint64_t now) { frame.rendered2 = now; });
 }
 
 void LatencyCollector::submit(uint64_t frameIndex) {
-    FrameTimestamp timestamp = getFrame(frameIndex);
+    FrameTimestamp timestamp;
+    {
+        std::scoped_lock<std::mutex> lock(m_framesMutex);
+        timestamp = getFrame(frameIndex);
+    }
     timestamp.submit = getTimestampUs();
 
-    m_Latency[0] = timestamp.submit - timestamp.tracking;
-    if (timestamp.decoderInput >= timestamp.decoderOutput)
-        m_Latency[2] = 0;
-    else
-        m_Latency[2] = timestamp.decoderOutput - timestamp.decoderInput;
-    if (timestamp.received) {
-        m_Latency[3] = (timestamp.received - timestamp.tracking) / 2;
-        m_Latency[1] = timestamp.receivedLast - timestamp.receivedFirst + m_Latency[3];
-    } else {
-        m_Latency[3] = 0;
-        m_Latency[1] = timestamp.receivedLast - timestamp.receivedFirst;
-    }
-    if (timestamp.decoderOutput >= timestamp.rendered2)
-        m_Latency[4] = 0;
-    else
-        m_Latency[4] = timestamp.rendered2 - timestamp.decoderOutput;
+    // A figure is 0 (not measured) unless both its times were taken, in order. Times can be 0:
+    // decoder output is not always matched to its frame, and a tracking packet's reply can be lost.
+    const auto span = [](const uint64_t from, const uint64_t to) -> uint64_t {
+        return from != 0 && to > from ? to - from : 0;
+    };
+    m_Latency[0] = span(timestamp.tracking, timestamp.submit);
+    m_Latency[2] = span(timestamp.decoderInput, timestamp.decoderOutput);
+    m_Latency[3] = span(timestamp.tracking, timestamp.received) / 2;
+    m_Latency[1] = span(timestamp.receivedFirst, timestamp.receivedLast) + m_Latency[3];
+    m_Latency[4] = span(timestamp.decoderOutput, timestamp.rendered2);
 
-    submitNewFrame();
+    checkAndResetSecond();
 
     m_FramesInSecond = 1000000.0 / (timestamp.submit - m_LastSubmit);
     m_LastSubmit = timestamp.submit;
@@ -112,13 +124,18 @@ void LatencyCollector::submit(uint64_t frameIndex) {
 }
 
 void LatencyCollector::resetAll() {
-    m_PacketsLostTotal = 0;
-    m_PacketsLostInSecond = 0;
-    m_PacketsLostPrevious = 0;
+    {
+        std::scoped_lock lock(m_secondMutex);
+        m_PacketsLostTotal = 0;
+        m_PacketsLostInSecond = 0;
+        m_PacketsLostPrevious = 0;
 
-    m_FecFailureTotal = 0;
-    m_FecFailureInSecond = 0;
-    m_FecFailurePrevious = 0;
+        m_FecFailureTotal = 0;
+        m_FecFailureInSecond = 0;
+        m_FecFailurePrevious = 0;
+
+        m_StatisticsTime = currentSecond();
+    }
 
     m_FramesInSecond = 0;
     m_LastSubmit = 0;
@@ -132,42 +149,42 @@ void LatencyCollector::resetAll() {
         m_Frames.clear();
     }
     m_ServerTotalLatency.store(0);
-
-    m_StatisticsTime = getTimestampUs() / USECS_IN_SEC;
 }
 
-void LatencyCollector::resetSecond(){
-    m_PacketsLostPrevious = m_PacketsLostInSecond;
-    m_PacketsLostInSecond = 0;
-
-    m_FecFailurePrevious = m_FecFailureInSecond;
-    m_FecFailureInSecond = 0;
+// The clock is read under the lock: a time read before waiting could roll the counters back.
+void LatencyCollector::rollSecondLocked() {
+    const uint64_t current = currentSecond();
+    if (m_StatisticsTime.load() == current)
+        return;
+    m_PacketsLostPrevious = std::exchange(m_PacketsLostInSecond, 0);
+    m_FecFailurePrevious = std::exchange(m_FecFailureInSecond, 0);
+    // Last: checkAndResetSecond reads it without the lock to see that the rollover is done.
+    m_StatisticsTime = current;
 }
 
 void LatencyCollector::checkAndResetSecond() {
-    uint64_t current = getTimestampUs() / USECS_IN_SEC;
-    if(m_StatisticsTime != current){
-        m_StatisticsTime = current;
-        resetSecond();
-    }
+    // Called for every frame: the lock is only taken when the second has changed.
+    if (m_StatisticsTime.load() == currentSecond())
+        return;
+    std::scoped_lock lock(m_secondMutex);
+    rollSecondLocked();
 }
 
+// Below, m_secondMutex is held so a rollover cannot lose a count made at the same time (rare paths).
 void LatencyCollector::packetLoss(int64_t lost) {
-    checkAndResetSecond();
+    std::scoped_lock lock(m_secondMutex);
+    rollSecondLocked();
 
     m_PacketsLostTotal += lost;
     m_PacketsLostInSecond += lost;
 }
 
 void LatencyCollector::fecFailure() {
-    checkAndResetSecond();
+    std::scoped_lock lock(m_secondMutex);
+    rollSecondLocked();
 
     m_FecFailureTotal++;
     m_FecFailureInSecond++;
-}
-
-void LatencyCollector::submitNewFrame() {
-    checkAndResetSecond();
 }
 
 uint64_t LatencyCollector::getTrackingPredictionLatency() const {

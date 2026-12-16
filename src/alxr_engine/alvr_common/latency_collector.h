@@ -39,9 +39,7 @@ public:
 private:
     LatencyCollector();
 
-    void submitNewFrame();
-
-    void resetSecond();
+    void rollSecondLocked(); // m_secondMutex must be held
     void checkAndResetSecond();
 
     static LatencyCollector m_Instance;
@@ -64,23 +62,33 @@ private:
     constexpr static const int MAX_FRAMES = 1024;
     std::map<uint64_t, FrameTimestamp> m_Frames = std::map<uint64_t, FrameTimestamp>();
     std::mutex m_framesMutex;
+    // Held to roll the per-second counters over and to count a loss or failure.
+    std::mutex m_secondMutex;
 
-    uint64_t m_StatisticsTime;
-    uint64_t m_PacketsLostTotal = 0;
+    // Only used with m_secondMutex held: the counts of the second that is still running.
     uint64_t m_PacketsLostInSecond = 0;
-    uint64_t m_PacketsLostPrevious = 0;
-    uint64_t m_FecFailureTotal = 0;
     uint64_t m_FecFailureInSecond = 0;
-    uint64_t m_FecFailurePrevious = 0;
+
+    // Written under m_secondMutex by the receive and render threads; atomic to be read without it.
+    std::atomic<uint64_t> m_StatisticsTime;
+    std::atomic<uint64_t> m_PacketsLostTotal { 0 };
+    std::atomic<uint64_t> m_PacketsLostPrevious { 0 };
+    std::atomic<uint64_t> m_FecFailureTotal { 0 };
+    std::atomic<uint64_t> m_FecFailurePrevious { 0 };
 
     std::atomic<uint32_t> m_ServerTotalLatency { 0 };
 
     // Total/Transport/Decode/Idle latency
-    uint64_t m_Latency[5]{ 0,0,0,0,0 };
+    // Atomic because resetAll runs on another thread than submit.
+    std::atomic<uint64_t> m_Latency[5]{ 0,0,0,0,0 };
 
-    uint64_t m_LastSubmit = 0;
-    float m_FramesInSecond = 0;
+    std::atomic<uint64_t> m_LastSubmit { 0 };
+    std::atomic<float> m_FramesInSecond { 0 };
 
+    // Calls setTime(frame, now) with m_framesMutex held.
+    template <typename SetTime>
+    void stamp(uint64_t frameIndex, SetTime &&setTime);
+    // m_framesMutex must be held, also while the returned reference is used.
     FrameTimestamp & getFrame(uint64_t frameIndex);
 };
 
