@@ -19,7 +19,9 @@ public:
     uint64_t getFecFailureInSecond() const;
     float getFramesInSecond() const;
 
-    void packetLoss(int64_t lost);
+    // Returns a tag, never 0, for the second the loss was counted in, for packetArrivedLate.
+    uint8_t packetLoss(int64_t lost);
+    void packetArrivedLate(uint8_t lossTag);
     void fecFailure();
 
     void setTotalLatency(uint32_t latency);
@@ -39,7 +41,7 @@ public:
 private:
     LatencyCollector();
 
-    void rollSecondLocked(); // m_secondMutex must be held
+    uint64_t rollSecondLocked(); // m_secondMutex must be held; returns the current second
     void checkAndResetSecond();
 
     static LatencyCollector m_Instance;
@@ -62,12 +64,14 @@ private:
     constexpr static const int MAX_FRAMES = 1024;
     std::map<uint64_t, FrameTimestamp> m_Frames = std::map<uint64_t, FrameTimestamp>();
     std::mutex m_framesMutex;
-    // Held to roll the per-second counters over and to count a loss or failure.
+    // Held to roll the per-second counters over and to count or take back a loss or failure.
     std::mutex m_secondMutex;
 
     // Only used with m_secondMutex held: the counts of the second that is still running.
     uint64_t m_PacketsLostInSecond = 0;
     uint64_t m_FecFailureInSecond = 0;
+    // The second m_PacketsLostPrevious belongs to (0: none yet).
+    uint8_t m_PreviousSecondTag = 0;
 
     // Written under m_secondMutex by the receive and render threads; atomic to be read without it.
     std::atomic<uint64_t> m_StatisticsTime;

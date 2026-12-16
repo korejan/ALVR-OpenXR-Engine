@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "common.h"
 #include "latency_manager.h"
+#include <algorithm>
 #include <cstdlib>
 #include <chrono>
 #include "timing.h"
@@ -40,8 +41,7 @@ void LatencyManager::OnPreVideoPacketRecieved(const VideoFrame& header)
         LatencyCollector::Instance().estimatedSent(header.trackingFrameIndex, offset);
         m_rt_state.lastFrameIndex = header.trackingFrameIndex;
     }
-    if (const auto lostCount = ProcessVideoSeq(header))
-        LatencyCollector::Instance().packetLoss(lostCount);
+    ProcessVideoSeq(header);
 }
 
 void LatencyManager::OnPostVideoPacketRecieved
@@ -58,13 +58,34 @@ void LatencyManager::OnPostVideoPacketRecieved
     }
 }
 
-std::int64_t LatencyManager::ProcessVideoSeq(const VideoFrame& header)
+void LatencyManager::ProcessVideoSeq(const VideoFrame& header)
 {
-    const auto nextSeq = m_rt_state.prevVideoSequence + 1;
-    const bool isPacketsLost = m_rt_state.prevVideoSequence != 0 && nextSeq != header.packetCounter;
-    m_rt_state.prevVideoSequence = header.packetCounter;
-    return isPacketsLost ?
-        std::abs(static_cast<std::int32_t>(header.packetCounter - nextSeq)) : 0;
+    auto& st = m_rt_state;
+    const std::uint32_t seq = header.packetCounter;
+    if (!st.nextVideoSequence.has_value()) {
+        // The first packet: nothing before it counts as lost.
+        st.nextVideoSequence = seq;
+        st.lossTags.fill(Arrived);
+    }
+    auto& slot = st.lossTags[seq % SeqWindow];
+
+    // Packets skipped before this one; negative for a late or duplicate packet, even across a wrap.
+    const auto gap = static_cast<std::int32_t>(seq - *st.nextVideoSequence);
+    if (gap < 0) {
+        // A late packet was counted as lost: take that back once, if still within the ring.
+        if (gap >= -SeqWindow && slot != Arrived) {
+            LatencyCollector::Instance().packetArrivedLate(slot);
+            slot = Arrived;
+        }
+        return;
+    }
+    if (gap > 0) {
+        const std::uint8_t tag = LatencyCollector::Instance().packetLoss(gap);
+        for (std::int32_t i = 1; i <= std::min(gap, SeqWindow); ++i)
+            st.lossTags[(seq - i) % SeqWindow] = tag;
+    }
+    slot = Arrived;
+    st.nextVideoSequence = seq + 1;
 }
 
 void LatencyManager::SendPacketLossReport

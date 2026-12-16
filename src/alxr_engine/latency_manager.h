@@ -3,9 +3,11 @@
 #define ALXR_LATENCY_MANAGER_H
 
 #include "latency_collector.h"
+#include <array>
 #include <cstdint>
 #include <atomic>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 
 struct VideoFrame;
@@ -41,7 +43,7 @@ struct LatencyManager
 
 	inline void ResetAll() {
 		m_rt_state.isFecFailed = false;
-		m_rt_state.prevVideoSequence = 0;
+		m_rt_state.nextVideoSequence.reset();
 		m_rt_state.lastFrameIndex = 0;
 		m_rt_state.timeDiff = 0;
 		m_timeSyncSequence = uint64_t(-1);
@@ -64,7 +66,7 @@ struct LatencyManager
 	static LatencyManager& Instance() { return m_instance; }
 
 private:
-	std::int64_t ProcessVideoSeq(const VideoFrame& header);
+	void ProcessVideoSeq(const VideoFrame& header);
 	void SendPacketLossReport
 	(
 		const std::uint32_t fromPacketCounter,
@@ -79,12 +81,18 @@ private:
 	};
 
 	std::uint64_t m_timeSyncSequence = uint64_t(-1);
+	// Power of two that divides 2^32, so the slot of a counter stays the same across the wrap.
+	static constexpr const std::int32_t SeqWindow = 4096;
+	static constexpr const std::uint8_t Arrived = 0; // never a packetLoss tag
 	struct RecieveThreadState
 	{
 		std::atomic<std::int64_t>  timeDiff{ 0 };
 		std::uint64_t lastFrameIndex = 0;
-		std::uint32_t prevVideoSequence = 0;
+		std::optional<std::uint32_t> nextVideoSequence; // empty until the first packet
 		std::atomic<bool> isFecFailed{ false };
+		// Per packet counter of the last SeqWindow packets: Arrived, or the packetLoss tag it was
+		// counted as lost with. Tells a late packet, whose loss is taken back, from a duplicate.
+		std::array<std::uint8_t, SeqWindow> lossTags{};
 	};
 	RecieveThreadState m_rt_state{};
 

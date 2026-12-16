@@ -33,6 +33,15 @@ namespace {
     inline std::uint64_t currentSecond() {
         return getTimestampUs() / USECS_IN_SEC;
     }
+    // One-byte tag for a second, never 0. Repeats every 255 s, far longer than a packet is late.
+    inline std::uint8_t secondTag(const std::uint64_t second) {
+        return static_cast<std::uint8_t>(1 + second % 255);
+    }
+    // For a counter whose writers all hold m_secondMutex.
+    inline void decrementIfPositive(auto& counter) {
+        if (counter > 0)
+            --counter;
+    }
 }
 
 LatencyCollector LatencyCollector::m_Instance;
@@ -129,6 +138,7 @@ void LatencyCollector::resetAll() {
         m_PacketsLostTotal = 0;
         m_PacketsLostInSecond = 0;
         m_PacketsLostPrevious = 0;
+        m_PreviousSecondTag = 0;
 
         m_FecFailureTotal = 0;
         m_FecFailureInSecond = 0;
@@ -152,14 +162,17 @@ void LatencyCollector::resetAll() {
 }
 
 // The clock is read under the lock: a time read before waiting could roll the counters back.
-void LatencyCollector::rollSecondLocked() {
+uint64_t LatencyCollector::rollSecondLocked() {
     const uint64_t current = currentSecond();
-    if (m_StatisticsTime.load() == current)
-        return;
+    const uint64_t previous = m_StatisticsTime.load();
+    if (previous == current)
+        return current;
     m_PacketsLostPrevious = std::exchange(m_PacketsLostInSecond, 0);
     m_FecFailurePrevious = std::exchange(m_FecFailureInSecond, 0);
+    m_PreviousSecondTag = secondTag(previous);
     // Last: checkAndResetSecond reads it without the lock to see that the rollover is done.
     m_StatisticsTime = current;
+    return current;
 }
 
 void LatencyCollector::checkAndResetSecond() {
@@ -170,13 +183,25 @@ void LatencyCollector::checkAndResetSecond() {
     rollSecondLocked();
 }
 
-// Below, m_secondMutex is held so a rollover cannot lose a count made at the same time (rare paths).
-void LatencyCollector::packetLoss(int64_t lost) {
+// Below, m_secondMutex is held so a rollover cannot split counting from tagging (rare paths).
+std::uint8_t LatencyCollector::packetLoss(int64_t lost) {
     std::scoped_lock lock(m_secondMutex);
-    rollSecondLocked();
+    const uint64_t current = rollSecondLocked();
 
     m_PacketsLostTotal += lost;
     m_PacketsLostInSecond += lost;
+    return secondTag(current);
+}
+
+void LatencyCollector::packetArrivedLate(const std::uint8_t lossTag) {
+    std::scoped_lock lock(m_secondMutex);
+    const uint64_t current = rollSecondLocked();
+    // Undo one packetLoss count, in its second if still held; counters may have been reset since.
+    decrementIfPositive(m_PacketsLostTotal);
+    if (lossTag == secondTag(current))
+        decrementIfPositive(m_PacketsLostInSecond);
+    else if (lossTag == m_PreviousSecondTag)
+        decrementIfPositive(m_PacketsLostPrevious);
 }
 
 void LatencyCollector::fecFailure() {
