@@ -37,15 +37,23 @@ public:
         return m_currentFrame.frameByteSize;
     }
 
+    // Drops the current frame and the frame of the next packet (it may miss its start),
+    // without reporting a failure.
+    void onPacketsSkipped() {
+        m_frameState = FrameState::SkipNext;
+        m_firstPacketOfNextFrame.reset();
+    }
+
     FECQueue(const FECQueue&) = delete;
     FECQueue& operator=(const FECQueue&) = delete;
 private:
 
     enum class FrameState : std::uint8_t {
         NoFrame,    // No packet has arrived yet: m_currentFrame is a placeholder.
+        SkipNext,   // As NoFrame, after onPacketsSkipped: the next frame to start is ignored.
         Assembling, // Packets are collected. The frame is lost if the next one starts now.
         Unusable,   // The header could not be used: packets are ignored, the frame is lost.
-        Finished    // Recovered: the rest of its packets are ignored.
+        Finished    // Recovered, or ignored on purpose: the rest of its packets are ignored.
     };
 
     VideoFrame m_currentFrame;

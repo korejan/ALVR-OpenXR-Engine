@@ -52,5 +52,7 @@ public:
 
 	using VideoPacket = FECQueue::VideoPacket;
 	bool QueuePacket(const VideoFrame& header, const VideoPacket& packet);
+	// See alxr_on_video_packets_skipped. Same thread as QueuePacket.
+	void OnPacketsSkipped();
 };
 #endif

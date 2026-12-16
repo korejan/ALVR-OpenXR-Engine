@@ -38,6 +38,13 @@ bool XrDecoderThread::QueuePacket(const VideoFrame& header, const std::size_t pa
 	return QueuePacket(header, { frameBufferPtr, frameBufferSize });
 }
 
+void XrDecoderThread::OnPacketsSkipped()
+{
+	LatencyManager::Instance().OnVideoPacketsSkipped();
+	if (const auto fecQueue = m_fecQueue)
+		fecQueue->onPacketsSkipped();
+}
+
 void XrDecoderThread::Stop()
 {
 	Log::Write(Log::Level::Info, "shutting down decoder thread");

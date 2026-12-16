@@ -28,6 +28,7 @@ struct LatencyManager
 		const VideoFrame& header,
 		const PacketRecievedStatus& status
 	);
+	void OnVideoPacketsSkipped() { m_rt_state.skipPending = true; }
 	void OnTimeSyncRecieved(const TimeSync& timeSync);
 
 	// Also for a frame shown again: its figures are resent, as the server takes them as they are.
@@ -41,6 +42,7 @@ struct LatencyManager
 
 	inline void ResetAll() {
 		m_rt_state.nextVideoSequence.reset();
+		m_rt_state.skipPending = false;
 		m_rt_state.lastFrameIndex = 0;
 		m_rt_state.timeDiff = 0;
 		m_timeSyncSequence = uint64_t(-1);
@@ -85,6 +87,7 @@ private:
 		std::atomic<std::int64_t>  timeDiff{ 0 };
 		std::uint64_t lastFrameIndex = 0;
 		std::optional<std::uint32_t> nextVideoSequence; // empty until the first packet
+		bool skipPending = false; // the next gap was made by OnVideoPacketsSkipped
 		// Per packet counter of the last SeqWindow packets: Arrived, or the packetLoss tag it was
 		// counted as lost with. Tells a late packet, whose loss is taken back, from a duplicate.
 		std::array<std::uint8_t, SeqWindow> lossTags{};
