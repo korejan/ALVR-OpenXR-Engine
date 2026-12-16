@@ -105,7 +105,7 @@ bool FECQueue::isHiddenStream(const uint64_t videoFrameIndex) {
 
 // Add packet to queue. packet must point to buffer whose size=ALVR_MAX_PACKET_SIZE.
 void FECQueue::addVideoPacket(const VideoFrame& packet, const FECQueue::VideoPacket& vidFrameBuffer, bool& fecFailure) {
-    const bool hasFrame = m_frameState != FrameState::NoFrame;
+    const bool hasFrame = m_frameState != FrameState::NoFrame && m_frameState != FrameState::SkipNext;
     if (hasFrame && packet.videoFrameIndex < m_currentFrame.videoFrameIndex &&
         m_currentFrame.videoFrameIndex - packet.videoFrameIndex <= MaxStaleFrameDistance &&
         !isHiddenStream(packet.videoFrameIndex)) {
@@ -145,7 +145,8 @@ void FECQueue::addVideoPacket(const VideoFrame& packet, const FECQueue::VideoPac
             fecFailure = true;
         }
         m_currentFrame = packet;
-        m_frameState = FrameState::Unusable; // until set up below
+        const bool skipFrame = m_frameState == FrameState::SkipNext;
+        m_frameState = skipFrame ? FrameState::Finished : FrameState::Unusable; // until set up below
         // Stays empty unless this frame turns out to tell where the next one starts.
         auto expectedStartPacket = std::exchange(m_firstPacketOfNextFrame, std::nullopt);
         if (startOver) {
@@ -217,7 +218,9 @@ void FECQueue::addVideoPacket(const VideoFrame& packet, const FECQueue::VideoPac
             }
             m_firstPacketOfNextFrame = startPacket + m_totalShards * m_shardPackets - padding;
         }
-        m_frameState = FrameState::Assembling;
+        if (!skipFrame) {
+            m_frameState = FrameState::Assembling;
+        }
 
         FrameLog(m_currentFrame.trackingFrameIndex,
                  "Start new frame. videoFrame=%llu frameByteSize=%d fecPercentage=%d m_totalDataShards=%u m_totalParityShards=%u"

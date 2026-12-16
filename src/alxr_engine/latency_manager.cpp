@@ -80,11 +80,14 @@ void LatencyManager::ProcessVideoSeq(const VideoFrame& header)
         return;
     }
     if (gap > 0) {
-        const std::uint8_t tag = LatencyCollector::Instance().packetLoss(gap);
+        // Packets dropped on purpose are not lost. They did arrive.
+        const std::uint8_t tag = st.skipPending ?
+            Arrived : LatencyCollector::Instance().packetLoss(gap);
         for (std::int32_t i = 1; i <= std::min(gap, SeqWindow); ++i)
             st.lossTags[(seq - i) % SeqWindow] = tag;
     }
     slot = Arrived;
+    st.skipPending = false;
     st.nextVideoSequence = seq + 1;
 }
 

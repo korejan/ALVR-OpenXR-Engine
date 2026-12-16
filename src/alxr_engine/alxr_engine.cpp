@@ -435,6 +435,14 @@ void alxr_on_video_packet(const VideoFrame* headerPtr, const unsigned char* pack
 #endif
 }
 
+void alxr_on_video_packets_skipped()
+{
+#ifndef XR_DISABLE_DECODER_THREAD
+    if (gProgram != nullptr)
+        gDecoderThread.OnPacketsSkipped();
+#endif
+}
+
 void alxr_on_time_sync(const TimeSync* packet) {
     if (const auto programPtr = gProgram) {
         assert(packet != nullptr);

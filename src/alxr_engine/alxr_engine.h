@@ -33,6 +33,9 @@ DLLEXPORT void alxr_on_server_disconnect(void);
 DLLEXPORT void alxr_on_pause(void);
 DLLEXPORT void alxr_on_resume(void);
 DLLEXPORT void alxr_on_video_packet(const VideoFrame* header, const unsigned char* packet, unsigned int packetSize);
+// Call after dropping video packets on purpose (decoding fell behind), before passing on the next
+// one: keeps them from counting as network loss. Same thread as alxr_on_video_packet.
+DLLEXPORT void alxr_on_video_packets_skipped(void);
 DLLEXPORT void alxr_on_time_sync(const TimeSync* packet);
 
 DLLEXPORT void alxr_set_log_custom_output(ALXRLogOptions options, ALXRLogOutputFn outputFn);
