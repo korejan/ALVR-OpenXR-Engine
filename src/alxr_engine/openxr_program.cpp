@@ -3106,7 +3106,7 @@ struct OpenXrProgram final : IOpenXrProgram {
             Log::Write(Log::Level::Verbose, "xrEndFrame failed!");
         }
 
-        LatencyManager::Instance().SubmitAndSync(videoFrameDisplayTime, !timeRender);
+        LatencyManager::Instance().SubmitAndSync(videoFrameDisplayTime);
         if (isVideoStream)
             m_graphicsPlugin->EndVideoView();
         
