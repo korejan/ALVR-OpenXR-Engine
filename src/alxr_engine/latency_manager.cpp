@@ -30,15 +30,15 @@ void LatencyManager::OnTimeSyncRecieved(const TimeSync& timeSync)
 
 void LatencyManager::OnPreVideoPacketRecieved(const VideoFrame& header)
 {
-    if (m_rt_state.lastFrameIndex != header.trackingFrameIndex) {
-        LatencyCollector::Instance().receivedFirst(header.trackingFrameIndex);
+    if (m_rt_state.lastVideoFrame != header.videoFrameIndex) {
+        LatencyCollector::Instance().receivedFirst(header.trackingFrameIndex, header.videoFrameIndex);
         const std::int64_t timeDiff = m_rt_state.timeDiff.load();
         const auto diff = static_cast<std::int64_t>(header.sentTime) - timeDiff;
         const auto timeStamp = static_cast<std::int64_t>(GetSystemTimestampUs());
         const auto offset = diff > timeStamp ?
             0 : ((std::int64_t)header.sentTime - timeDiff - timeStamp);
         LatencyCollector::Instance().estimatedSent(header.trackingFrameIndex, offset);
-        m_rt_state.lastFrameIndex = header.trackingFrameIndex;
+        m_rt_state.lastVideoFrame = header.videoFrameIndex;
     }
     if (const auto lostCount = ProcessVideoSeq(header))
         LatencyCollector::Instance().packetLoss(lostCount);

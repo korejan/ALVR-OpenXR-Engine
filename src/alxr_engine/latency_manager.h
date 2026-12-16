@@ -42,7 +42,7 @@ struct LatencyManager
 	inline void ResetAll() {
 		m_rt_state.isFecFailed = false;
 		m_rt_state.prevVideoSequence = 0;
-		m_rt_state.lastFrameIndex = 0;
+		m_rt_state.lastVideoFrame = 0;
 		m_rt_state.timeDiff = 0;
 		m_timeSyncSequence = uint64_t(-1);
 		LatencyCollector::Instance().resetAll();
@@ -82,7 +82,7 @@ private:
 	struct RecieveThreadState
 	{
 		std::atomic<std::int64_t>  timeDiff{ 0 };
-		std::uint64_t lastFrameIndex = 0;
+		std::uint64_t lastVideoFrame = 0;
 		std::uint32_t prevVideoSequence = 0;
 		std::atomic<bool> isFecFailed{ false };
 	};
