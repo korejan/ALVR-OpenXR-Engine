@@ -331,6 +331,10 @@ struct MediaCodecDecoderPlugin final : IDecoderPlugin
     using CodecCtxPtr = std::shared_ptr<CodecCtx>;
     CodecCtxPtr m_codecCtx{};
 
+    // Dequeued input buffer not given to the codec yet, -1 if none; only used in QueuePacket.
+    // The codec announces a buffer once, so it is kept for the next frame if this one is refused.
+    std::int32_t m_inputBufferId = -1;
+
     MediaCodecDecoderPlugin(const IDecoderPlugin::RunCtx& ctx)
     : m_runCtx{ ctx } {
         assert(m_runCtx.programPtr != nullptr);
@@ -351,23 +355,34 @@ struct MediaCodecDecoderPlugin final : IDecoderPlugin
         const auto selectedCodec = m_runCtx.config.codecType;
         const auto vpssps = find_vpssps(newPacketData, selectedCodec);
 
-        if (m_codecCtx == nullptr && vpssps.size() > 0) {
+        if (m_codecCtx == nullptr) {
+            // Frames before the first keyframe are skipped on purpose, not a decoder failure.
+            if (vpssps.empty())
+                return true;
             m_codecCtx = MakeCodecContext(vpssps);
+            if (m_codecCtx == nullptr)
+                return false;
         }
-        if (m_codecCtx == nullptr)
-			return false;
 
-        std::int32_t inputBufferId = -1;
-        if (!m_inputBufferQueue.wait_dequeue_timed(/*out*/ inputBufferId, 100ms) || inputBufferId < 0) {
+        if (m_inputBufferId < 0 && (!m_inputBufferQueue.wait_dequeue_timed(/*out*/ m_inputBufferId, 100ms) || m_inputBufferId < 0)) {
             Log::Write(Log::Level::Warning, "Waiting for input buffer took too long, skipping this frame.");
             return false;
         }
 
-        const auto packet_data = newPacketData.subspan(vpssps.size(), newPacketData.size() - vpssps.size());
-        if (is_idr(packet_data, selectedCodec)) {
-            if (const auto clientCtx = m_runCtx.clientCtx) {
-                clientCtx->setWaitingNextIDR(false);
-            }
+        const auto packet_data = newPacketData.subspan(vpssps.size());
+
+        const auto bufferId = static_cast<std::size_t>(m_inputBufferId);
+        std::size_t inBuffSize = 0;
+        const auto inputBuffer = AMediaCodec_getInputBuffer(m_codecCtx->codec.get(), bufferId, &inBuffSize);
+        if (inputBuffer == nullptr) {
+            Log::Write(Log::Level::Warning, "AMediaCodec_getInputBuffer failed, skipping this frame.");
+            m_inputBufferId = -1; // not a usable buffer, take another one next time
+            return false;
+        }
+        if (packet_data.size() > inBuffSize) {
+            // A truncated frame would corrupt every frame after it.
+            Log::Write(Log::Level::Warning, Fmt("Frame of %zu bytes does not fit the %zu byte input buffer, skipping this frame.", packet_data.size(), inBuffSize));
+            return false;
         }
 
         const bool is_config_packet = is_config(packet_data, selectedCodec);
@@ -375,12 +390,7 @@ struct MediaCodecDecoderPlugin final : IDecoderPlugin
             LatencyCollector::Instance().decoderInput(trackingFrameIndex);
         }
 
-        const auto bufferId = static_cast<std::size_t>(inputBufferId);
-        std::size_t inBuffSize = 0;
-        const auto inputBuffer = AMediaCodec_getInputBuffer(m_codecCtx->codec.get(), bufferId, &inBuffSize);
-        assert(packet_data.size() <= inBuffSize);
-        const std::size_t size = std::min(inBuffSize, packet_data.size());
-        std::memcpy(inputBuffer, packet_data.data(), size);
+        std::memcpy(inputBuffer, packet_data.data(), packet_data.size());
 
         const auto pts = is_config_packet ? 0 : MakePTS();
         const std::uint32_t flags = is_config_packet ? AMEDIACODEC_BUFFER_FLAG_CODEC_CONFIG : 0;
@@ -388,10 +398,17 @@ struct MediaCodecDecoderPlugin final : IDecoderPlugin
             m_codecCtx->imgListener.frameIndexMap.set(pts, trackingFrameIndex);
         }
 
-        const auto result = AMediaCodec_queueInputBuffer(m_codecCtx->codec.get(), bufferId, 0, size, pts, flags);
+        const auto result = AMediaCodec_queueInputBuffer(m_codecCtx->codec.get(), bufferId, 0, packet_data.size(), pts, flags);
         if (result != AMEDIA_OK) {
             Log::Write(Log::Level::Warning, Fmt("AMediaCodec_queueInputBuffer, error-code %d: ", (int)result));
             return false;
+        }
+        m_inputBufferId = -1;
+        if (is_idr(packet_data, selectedCodec)) {
+            // Only a keyframe the codec took ends the wait for one.
+            if (const auto clientCtx = m_runCtx.clientCtx) {
+                clientCtx->setWaitingNextIDR(false);
+            }
         }
         return true;
 	}
