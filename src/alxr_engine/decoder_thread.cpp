@@ -17,7 +17,6 @@ bool XrDecoderThread::QueuePacket(const VideoFrame& header, const XrDecoderThrea
 			const size_t frameBufferSize = fecQueue->getFrameByteSize();
 			const auto frameBufferPtr = fecQueue->getFrameBuffer();
 			decoderPlugin->QueuePacket({ frameBufferPtr, frameBufferSize }, header.trackingFrameIndex);
-			fecQueue->clearFecFailure();
 		}
 	} else { // then FEC is disabled
 		decoderPlugin->QueuePacket(packet, header.trackingFrameIndex);

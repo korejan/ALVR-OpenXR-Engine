@@ -1,10 +1,12 @@
 #ifndef ALVRCLIENT_FEC_H
 #define ALVRCLIENT_FEC_H
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cassert>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 #include <mutex>
@@ -13,7 +15,9 @@
 
 class FECQueue {
 public:
-    FECQueue();
+    using Clock = std::chrono::steady_clock;
+    using NowFn = Clock::time_point (*)() noexcept;
+    explicit FECQueue(NowFn now = Clock::now);
 
     using VideoPacket = std::span<const std::uint8_t>;
     void addVideoPacket(const VideoFrame& header, const VideoPacket& packet, bool& fecFailure);
@@ -36,33 +40,54 @@ public:
         return m_currentFrame.frameByteSize;
     }
 
-    bool fecFailure() const {
-        return m_fecFailure;
-    }
-
-    void clearFecFailure() {
-        m_fecFailure = false;
-    }
-
     FECQueue(const FECQueue&) = delete;
     FECQueue& operator=(const FECQueue&) = delete;
 private:
 
+    enum class FrameState : std::uint8_t {
+        NoFrame,    // No packet has arrived yet: m_currentFrame is a placeholder.
+        Assembling, // Packets are collected. The frame is lost if the next one starts now.
+        Unusable,   // The header could not be used: packets are ignored, the frame is lost.
+        Finished    // Recovered: the rest of its packets are ignored.
+    };
+
     VideoFrame m_currentFrame;
+    FrameState m_frameState = FrameState::NoFrame;
     uint32_t m_shardPackets;
     uint32_t m_blockSize;
     uint32_t m_totalDataShards;
     uint32_t m_totalParityShards;
     uint32_t m_totalShards;
-    uint32_t m_firstPacketOfNextFrame = 0;
+    uint32_t m_acceptedPackets = 0; // of the current frame
+    // Packet counter the next frame should start with, empty when not known.
+    std::optional<uint32_t> m_firstPacketOfNextFrame;
+
+    struct StaleRun {
+        Clock::time_point start, newestAt;
+        uint64_t newestFrame;
+        uint32_t advances; // how often a frame was newer than all before
+    };
+    std::optional<StaleRun> m_staleRun;
+
+    struct Jump {
+        // Start of the first jump that was not proven real before the next one. The stream can be
+        // hidden from here on.
+        uint64_t from;
+        uint64_t to;
+        uint64_t followers; // since `from`, without those since `to`
+    };
+    Jump m_lastJump{};
+    NowFn m_now;
+
+    void noteJump(const uint64_t videoFrameIndex, const bool isAhead);
+    bool isHiddenStream(const uint64_t videoFrameIndex);
+
     std::vector<std::vector<std::uint8_t>> m_marks;
     std::vector<std::uint8_t> m_frameBuffer;
     std::vector<uint32_t> m_receivedDataShards;
     std::vector<uint32_t> m_receivedParityShards;
     std::vector<bool> m_recoveredPacket;
     std::vector<std::uint8_t*> m_shards;
-    bool m_recovered;
-    bool m_fecFailure;
 
     struct ReedSolomon final {
 
@@ -101,6 +126,12 @@ private:
         }
 	};
     ReedSolomon m_rs{};
+
+    // In the current frame and not received yet. Padding is never sent and is marked received.
+    bool isMissing(const std::uint32_t fecIndex) const {
+        return fecIndex < m_totalShards * m_shardPackets &&
+               m_marks[fecIndex % m_shardPackets][fecIndex / m_shardPackets] != 0;
+    }
 
     static std::once_flag reed_solomon_initialized;
 };
