@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cassert>
 #include <memory>
+#include <optional>
 #include <span>
 #include <vector>
 #include <mutex>
@@ -36,33 +37,32 @@ public:
         return m_currentFrame.frameByteSize;
     }
 
-    bool fecFailure() const {
-        return m_fecFailure;
-    }
-
-    void clearFecFailure() {
-        m_fecFailure = false;
-    }
-
     FECQueue(const FECQueue&) = delete;
     FECQueue& operator=(const FECQueue&) = delete;
 private:
 
+    enum class FrameState : std::uint8_t {
+        NoFrame,    // No packet has arrived yet: m_currentFrame is a placeholder.
+        Assembling, // Packets are collected. The frame is lost if the next one starts now.
+        Unusable,   // The header could not be used: packets are ignored, the frame is lost.
+        Finished    // Recovered: the rest of its packets are ignored.
+    };
+
     VideoFrame m_currentFrame;
+    FrameState m_frameState = FrameState::NoFrame;
     uint32_t m_shardPackets;
     uint32_t m_blockSize;
     uint32_t m_totalDataShards;
     uint32_t m_totalParityShards;
     uint32_t m_totalShards;
-    uint32_t m_firstPacketOfNextFrame = 0;
+    // Packet counter the next frame should start with, empty when not known.
+    std::optional<uint32_t> m_firstPacketOfNextFrame;
     std::vector<std::vector<std::uint8_t>> m_marks;
     std::vector<std::uint8_t> m_frameBuffer;
     std::vector<uint32_t> m_receivedDataShards;
     std::vector<uint32_t> m_receivedParityShards;
     std::vector<bool> m_recoveredPacket;
     std::vector<std::uint8_t*> m_shards;
-    bool m_recovered;
-    bool m_fecFailure;
 
     struct ReedSolomon final {
 
@@ -101,6 +101,12 @@ private:
         }
 	};
     ReedSolomon m_rs{};
+
+    // In the current frame and not received yet. Padding is never sent and is marked received.
+    bool isMissing(const std::uint32_t fecIndex) const {
+        return fecIndex < m_totalShards * m_shardPackets &&
+               m_marks[fecIndex % m_shardPackets][fecIndex / m_shardPackets] != 0;
+    }
 
     static std::once_flag reed_solomon_initialized;
 };

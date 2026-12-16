@@ -1,5 +1,6 @@
 #include <vector>
 #include <algorithm>
+#include <utility>
 #include <stdlib.h>
 #include <inttypes.h>
 #include "fec.h"
@@ -10,6 +11,19 @@ namespace {
     inline void LOGI(...) {}
     inline void LOGE(...) {}
     inline void FrameLog(uint64_t /*frameIndex*/, const char*/*format*/, ...) {}
+
+    // Packets at most this many frames behind are late; further back, the sender restarted.
+    constexpr const std::uint64_t MaxStaleFrameDistance = 256;
+
+    // Only guards the buffer size against a nonsensical header.
+    constexpr const std::uint32_t MaxFrameByteSize = 64u * 1024u * 1024u;
+
+    constexpr inline bool IsValidFrameHeader(const VideoFrame& header) {
+        return header.frameByteSize > 0 &&
+               header.frameByteSize <= MaxFrameByteSize &&
+               header.fecPercentage > 0 &&
+               header.fecPercentage <= 100;
+    }
 }
 
 std::once_flag FECQueue::reed_solomon_initialized{};
@@ -29,22 +43,24 @@ FECQueue::FECQueue()
   m_blockSize(0),
   m_totalDataShards(0),
   m_totalParityShards(0),
-  m_totalShards(0),
-  m_firstPacketOfNextFrame(0),
-  m_recovered(true),
-  m_fecFailure(false)
+  m_totalShards(0)
 {
     std::call_once(reed_solomon_initialized, reed_solomon_init);
 }
 
 // Add packet to queue. packet must point to buffer whose size=ALVR_MAX_PACKET_SIZE.
 void FECQueue::addVideoPacket(const VideoFrame& packet, const FECQueue::VideoPacket& vidFrameBuffer, bool& fecFailure) {
-    if (m_recovered && m_currentFrame.videoFrameIndex == packet.videoFrameIndex) {
-        return;
-    }
-    if (m_currentFrame.videoFrameIndex != packet.videoFrameIndex) {
+    const bool hasFrame = m_frameState != FrameState::NoFrame;
+    if (!hasFrame || m_currentFrame.videoFrameIndex != packet.videoFrameIndex) {
+        if (hasFrame && packet.videoFrameIndex < m_currentFrame.videoFrameIndex &&
+            m_currentFrame.videoFrameIndex - packet.videoFrameIndex <= MaxStaleFrameDistance) {
+            // Late packet of an earlier frame; starting over would discard the current one.
+            LOGI("Stale packet. videoFrame=%llu currentVideoFrame=%llu",
+                 packet.videoFrameIndex, m_currentFrame.videoFrameIndex);
+            return;
+        }
         // New frame
-        if (!m_recovered) {
+        if (m_frameState == FrameState::Assembling || m_frameState == FrameState::Unusable) {
             FrameLog(m_currentFrame.trackingFrameIndex,
                      "Previous frame cannot be recovered. videoFrame=%llu shards=%u:%u frameByteSize=%d"
                      " fecPercentage=%d m_totalShards=%u m_shardPackets=%u m_blockSize=%u",
@@ -58,11 +74,20 @@ void FECQueue::addVideoPacket(const VideoFrame& packet, const FECQueue::VideoPac
                          "packetIndex=%d, shards=%u:%u",
                          packet, m_receivedDataShards[packet], m_receivedParityShards[packet]);
             }
-            fecFailure = m_fecFailure = true;
+            fecFailure = true;
         }
         m_currentFrame = packet;
-        m_recovered = false;
-        
+        m_frameState = FrameState::Unusable; // until set up below
+        // Stays empty unless this frame turns out to tell where the next one starts.
+        const auto expectedStartPacket = std::exchange(m_firstPacketOfNextFrame, std::nullopt);
+
+        if (!IsValidFrameHeader(m_currentFrame)) {
+            // The frame counts as lost; the next frame reports the failure.
+            LOGE("Invalid frame header. videoFrame=%llu frameByteSize=%u fecPercentage=%u",
+                 m_currentFrame.videoFrameIndex, m_currentFrame.frameByteSize, m_currentFrame.fecPercentage);
+            return;
+        }
+
         const uint32_t fecDataPackets = (packet.frameByteSize + ALVR_MAX_VIDEO_BUFFER_SIZE - 1) /
                                   ALVR_MAX_VIDEO_BUFFER_SIZE;
         m_shardPackets = CalculateFECShardPackets(m_currentFrame.frameByteSize,
@@ -107,35 +132,21 @@ void FECQueue::addVideoPacket(const VideoFrame& packet, const FECQueue::VideoPac
             ++m_receivedDataShards[m_shardPackets - i - 1];
         }
 
-        // Calculate last packet counter of current frame to detect whole frame packet loss.
-        uint32_t startPacket;
-        uint32_t nextStartPacket;
-        if(m_currentFrame.fecIndex / m_shardPackets < m_totalDataShards) {
-            // First seen packet was data packet
-            startPacket = m_currentFrame.packetCounter - m_currentFrame.fecIndex;
-            nextStartPacket = m_currentFrame.packetCounter - m_currentFrame.fecIndex + m_totalShards * m_shardPackets - padding;
-        }else{
-            // was parity packet
-            startPacket = m_currentFrame.packetCounter - (m_currentFrame.fecIndex - padding);
-            const uint32_t m_startOfParityPacket = m_currentFrame.packetCounter - (m_currentFrame.fecIndex - m_totalDataShards * m_shardPackets);
-            nextStartPacket = m_startOfParityPacket + m_totalParityShards * m_shardPackets;
-        }
-        if(m_firstPacketOfNextFrame != 0 && m_firstPacketOfNextFrame != startPacket) {
-            // Whole frame packet loss
-            FrameLog(m_currentFrame.trackingFrameIndex,
-                     "Previous frame was completely lost. videoFrame=%llu shards=%u:%u frameByteSize=%d fecPercentage=%d m_totalShards=%u "
-                     "m_shardPackets=%u m_blockSize=%u m_firstPacketOfNextFrame=%u startPacket=%u currentPacket=%u",
-                     m_currentFrame.videoFrameIndex, m_totalDataShards, m_totalParityShards,
-                     m_currentFrame.frameByteSize, m_currentFrame.fecPercentage, m_totalShards,
-                     m_shardPackets, m_blockSize, m_firstPacketOfNextFrame, startPacket, m_currentFrame.packetCounter);
-            for (uint32_t packet = 0; packet < m_shardPackets; ++packet) {
+        // Detect a wholly lost frame from where this one starts. A packet that has no place in the
+        // frame (refused below) cannot tell: the check is skipped for this frame and the next.
+        if (isMissing(packet.fecIndex)) {
+            // Padding lies between data and parity: it has a fecIndex but no packet counter.
+            const bool isParity = packet.fecIndex >= m_totalDataShards * m_shardPackets;
+            const uint32_t startPacket = packet.packetCounter - packet.fecIndex + (isParity ? padding : 0);
+            if (expectedStartPacket.has_value() && *expectedStartPacket != startPacket) {
                 FrameLog(m_currentFrame.trackingFrameIndex,
-                         "packetIndex=%d, shards=%u:%u",
-                         packet, m_receivedDataShards[packet], m_receivedParityShards[packet]);
+                         "Previous frame was completely lost. videoFrame=%llu expectedStartPacket=%u startPacket=%u currentPacket=%u",
+                         m_currentFrame.videoFrameIndex, *expectedStartPacket, startPacket, packet.packetCounter);
+                fecFailure = true;
             }
-            fecFailure = m_fecFailure = true;
+            m_firstPacketOfNextFrame = startPacket + m_totalShards * m_shardPackets - padding;
         }
-        m_firstPacketOfNextFrame = nextStartPacket;
+        m_frameState = FrameState::Assembling;
 
         FrameLog(m_currentFrame.trackingFrameIndex,
                  "Start new frame. videoFrame=%llu frameByteSize=%d fecPercentage=%d m_totalDataShards=%u m_totalParityShards=%u"
@@ -143,12 +154,26 @@ void FECQueue::addVideoPacket(const VideoFrame& packet, const FECQueue::VideoPac
                  m_currentFrame.videoFrameIndex, m_currentFrame.frameByteSize, m_currentFrame.fecPercentage, m_totalDataShards,
                  m_totalParityShards, m_totalShards, m_shardPackets, m_blockSize);
     }
+    if (m_frameState != FrameState::Assembling) {
+        return;
+    }
+    if (packet.frameByteSize != m_currentFrame.frameByteSize ||
+        packet.fecPercentage != m_currentFrame.fecPercentage ||
+        !isMissing(packet.fecIndex)) {
+        LOGE("Invalid or duplicate packet. packetCounter=%u fecIndex=%u", packet.packetCounter, packet.fecIndex);
+        return;
+    }
     const uint32_t shardIndex = packet.fecIndex / m_shardPackets;
     const uint32_t packetIndex = packet.fecIndex % m_shardPackets;
-    if (m_marks[packetIndex][shardIndex] == 0) {
-        // Duplicate packet.
-        LOGI("Packet duplication. packetCounter=%d fecIndex=%d", packet.packetCounter,
-             packet.fecIndex);
+    // Only the packet holding the frame's end may be short; another size is damage, left for FEC.
+    // frameByteSize - offset cannot wrap: padding past the end is marked received, refused above.
+    const uint32_t offset = packet.fecIndex * ALVR_MAX_VIDEO_BUFFER_SIZE;
+    const uint32_t expectedSize = shardIndex < m_totalDataShards ?
+        std::min<uint32_t>(m_currentFrame.frameByteSize - offset, ALVR_MAX_VIDEO_BUFFER_SIZE) :
+        ALVR_MAX_VIDEO_BUFFER_SIZE;
+    if (vidFrameBuffer.size() != expectedSize) {
+        LOGE("Invalid packet size. packetCounter=%u fecIndex=%u size=%zu",
+             packet.packetCounter, packet.fecIndex, vidFrameBuffer.size());
         return;
     }
     m_marks[packetIndex][shardIndex] = 0;
@@ -158,17 +183,12 @@ void FECQueue::addVideoPacket(const VideoFrame& packet, const FECQueue::VideoPac
         ++m_receivedParityShards[packetIndex];
     }
 
-    std::uint8_t* p = &m_frameBuffer[packet.fecIndex * ALVR_MAX_VIDEO_BUFFER_SIZE];
-    const std::size_t payloadSize = vidFrameBuffer.size();
-    std::memcpy(p, vidFrameBuffer.data(), payloadSize);
-    if (payloadSize != size_t(ALVR_MAX_VIDEO_BUFFER_SIZE)) {
-        // Fill padding
-        std::memset(p + payloadSize, 0, size_t(ALVR_MAX_VIDEO_BUFFER_SIZE) - payloadSize);
-    }
+    // The rest of a shorter packet is already zero: the buffer was cleared for this frame.
+    std::memcpy(&m_frameBuffer[offset], vidFrameBuffer.data(), expectedSize);
 }
 
 bool FECQueue::reconstruct() {
-    if (m_recovered) {
+    if (m_frameState != FrameState::Assembling) {
         return false;
     }
 
@@ -205,13 +225,13 @@ bool FECQueue::reconstruct() {
         const int result = m_rs.reconstruct(m_shards.data(),
                                             &m_marks[packet][0],
                                             m_totalShards, ALVR_MAX_VIDEO_BUFFER_SIZE);
-        m_recoveredPacket[packet] = true;
         // We should always provide enough parity to recover the missing data successfully.
         // If this fails, something is probably wrong with our FEC state.
         if (result != 0) {
             LOGE("reed_solomon_reconstruct failed.");
             return false;
         }
+        m_recoveredPacket[packet] = true;
         /*
         for(int i = 0; i < m_totalShards * m_shardPackets; i++) {
             char *p = &frameBuffer[ALVR_MAX_VIDEO_BUFFER_SIZE * i];
@@ -219,7 +239,7 @@ bool FECQueue::reconstruct() {
         }*/
     }
     if (ret) {
-        m_recovered = true;
+        m_frameState = FrameState::Finished;
         FrameLog(m_currentFrame.trackingFrameIndex, "Frame was successfully recovered by FEC.");
     }
     return ret;
