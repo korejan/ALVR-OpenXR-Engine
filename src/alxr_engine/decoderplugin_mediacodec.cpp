@@ -83,13 +83,31 @@ struct FrameIndexMap final
     using FrameIndex = std::uint64_t;
     constexpr static const FrameIndex NullIndex = FrameIndex(-1);
 private:
-    using Value = std::atomic<FrameIndex>;
+    // Ring of the last N queued frames, looked up by exact timestamp.
+    struct Value {
+        TimeStamp  ts{ 0 };
+        FrameIndex idx{ NullIndex };
+    };
     using FrameMap = std::vector<Value>;
     FrameMap m_frameMap;
+    std::size_t m_next{ 0 };
+    std::mutex m_mutex;
 
-    constexpr inline std::size_t index(const TimeStamp ts) const
+    inline FrameIndex find(const TimeStamp ts, const bool clear)
     {
-        return ts % m_frameMap.size();
+        std::scoped_lock lk(m_mutex);
+        // Newest first: the frame asked for is nearly always one of the last few queued.
+        const std::size_t size = m_frameMap.size();
+        for (std::size_t back = 1; back <= size; ++back) {
+            auto& val = m_frameMap[(m_next + size - back) % size];
+            if (val.idx != NullIndex && val.ts == ts) {
+                const auto idx = val.idx;
+                if (clear)
+                    val.idx = NullIndex;
+                return idx;
+            }
+        }
+        return NullIndex;
     }
 
 public:
@@ -100,19 +118,21 @@ public:
     inline FrameIndexMap& operator=(const FrameIndexMap&) = delete;
     inline FrameIndexMap& operator=(FrameIndexMap&&) = delete;
 
-    constexpr inline void set(const TimeStamp ts, const FrameIndex newIdx)
+    inline void set(const TimeStamp ts, const FrameIndex newIdx)
     {
-        m_frameMap[index(ts)].store(newIdx);
+        std::scoped_lock lk(m_mutex);
+        m_frameMap[m_next] = { ts, newIdx };
+        m_next = (m_next + 1) % m_frameMap.size();
     }
 
-    constexpr inline FrameIndex get(const TimeStamp ts) const
+    inline FrameIndex get(const TimeStamp ts)
     {
-        return m_frameMap[index(ts)].load();
+        return find(ts, false);
     }
 
-    constexpr inline FrameIndex get_clear(const TimeStamp ts)
+    inline FrameIndex get_clear(const TimeStamp ts)
     {
-        return m_frameMap[index(ts)].exchange(NullIndex);
+        return find(ts, true);
     }
 };
 
@@ -129,7 +149,7 @@ struct XrImageListener final
 	};
     using AImageReaderPtr = std::unique_ptr<AImageReader, AImageReaderDeleter>;
 
-    FrameIndexMap     frameIndexMap{ 4096 };
+    FrameIndexMap     frameIndexMap{ 128 };
     ALXR::YcbcrModel  ycbcrModel{ ALXR::YcbcrModel::BT709 };
     ALXR::YcbcrRange  ycbcrRange{ ALXR::YcbcrRange::ITU_Narrow };
     IOpenXrProgramPtr programPtr;
