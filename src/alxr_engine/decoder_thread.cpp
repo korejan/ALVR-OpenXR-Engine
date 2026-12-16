@@ -11,18 +11,22 @@ bool XrDecoderThread::QueuePacket(const VideoFrame& header, const XrDecoderThrea
 	LatencyManager::Instance().OnPreVideoPacketRecieved(header);
 
 	bool fecFailure = false, isComplete = true;
-	if (const auto fecQueue = m_fecQueue) {
+	VideoPacket frame = packet; // without FEC, a packet is a whole frame
+	const auto fecQueue = m_fecQueue; // keeps the frame's bytes alive until the decoder copies them
+	if (fecQueue != nullptr) {
 		fecQueue->addVideoPacket(header, packet, fecFailure);
-		if (isComplete = fecQueue->reconstruct()) {
-			const size_t frameBufferSize = fecQueue->getFrameByteSize();
-			const auto frameBufferPtr = fecQueue->getFrameBuffer();
-			decoderPlugin->QueuePacket({ frameBufferPtr, frameBufferSize }, header.trackingFrameIndex);
-		}
-	} else { // then FEC is disabled
-		decoderPlugin->QueuePacket(packet, header.trackingFrameIndex);
+		isComplete = fecQueue->reconstruct();
+		if (isComplete)
+			frame = { fecQueue->getFrameBuffer(), fecQueue->getFrameByteSize() };
 	}
+	const bool isRefused = isComplete && !decoderPlugin->QueuePacket(frame, header.trackingFrameIndex);
 
-	LatencyManager::Instance().OnPostVideoPacketRecieved(header, { isComplete, fecFailure });
+	LatencyManager::Instance().OnPostVideoPacketRecieved(header, { isComplete && !isRefused, fecFailure });
+	// A refused frame needs a new keyframe, requested directly: a loss report would raise FEC.
+	if (isRefused) {
+		if (const auto clientCtx = m_clientCtx)
+			clientCtx->requestIDR(DecoderIdrRequestIntervalMs);
+	}
 	return true;
 }
 
@@ -46,6 +50,7 @@ void XrDecoderThread::Stop()
 
 	Log::Write(Log::Level::Info, "m_decoderPlugin destroying");
 	m_decoderPlugin.reset();
+	m_clientCtx.reset();
 	Log::Write(Log::Level::Info, "m_decoderPlugin destroyed");
 	
 	Log::Write(Log::Level::Info, "Decoder thread finished shutdown");
@@ -87,13 +92,14 @@ void XrDecoderThread::Start(const XrDecoderThread::StartCtx& ctx)
 		.programPtr  = ctx.programPtr,
 		.decoderType = decoderType
 	};
+	m_clientCtx = ctx.clientCtx;
 	m_decoderPlugin = CreateDecoderPlugin(runCtx);
 	LatencyManager::Instance().ResetAll();
 
 	if (const auto clientCtx = ctx.clientCtx) {
 		Log::Write(Log::Level::Verbose, "Sending IDR request");
 		clientCtx->setWaitingNextIDR(true);
-		clientCtx->requestIDR();
+		clientCtx->requestIDR(0);
 	}
 
 #ifndef XR_DISABLE_DECODER_THREAD

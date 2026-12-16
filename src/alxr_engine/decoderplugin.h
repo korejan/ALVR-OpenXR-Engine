@@ -66,6 +66,8 @@ struct VideoFrame;
 struct ALXRClientCtx;
 struct IOpenXrProgram;
 
+inline constexpr std::uint32_t DecoderIdrRequestIntervalMs = 1000;
+
 struct IDecoderPlugin {
     using PacketType = std::span<const std::uint8_t>;
 

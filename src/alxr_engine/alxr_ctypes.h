@@ -153,7 +153,7 @@ typedef struct ALXRClientCtx
     void (*batterySend)(uint64_t device_path, float gauge_value, bool is_plugged);
     void (*userPresenceSend)(bool);
     void (*setWaitingNextIDR)(const bool);
-    void (*requestIDR)(void);
+    void (*requestIDR)(uint32_t min_interval_ms);
 
     ALXRVersion     firmwareVersion;
     ALXRVersion     xrApiVersion;
