@@ -20,6 +20,7 @@ class XrDecoderThread {
 
 	DecoderPluginPtr  m_decoderPlugin{ nullptr };
 	FECQueuePtr		  m_fecQueue{ nullptr };
+	std::shared_ptr<const ALXRClientCtx> m_clientCtx{ nullptr };
 	std::atomic<bool> m_isRuningToken{ false };
 	std::thread		  m_decoderThread;
 
