@@ -3653,7 +3653,8 @@ struct OpenXrProgram final : IOpenXrProgram {
     virtual inline bool GetEyeInfo(ALXREyeInfo& eyeInfo, const XrTime& time) const override
     {
         std::array<XrView, 2> newViews{ ALXR::IdentityView, ALXR::IdentityView };
-        LocateViews(time, static_cast<const std::uint32_t>(newViews.size()), newViews.data());
+        if (!LocateViews(time, static_cast<const std::uint32_t>(newViews.size()), newViews.data()))
+            return false;
         eyeInfo = GetEyeInfo(newViews[0], newViews[1]);
         return true;
     }

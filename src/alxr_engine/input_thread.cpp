@@ -37,7 +37,7 @@ void XrInputThread::Update(const XrInputThread::StartCtx& ctx) {
     };
     if (isConnected && ctx.programPtr->GetEyeInfo(newViewConfig.eyeInfo)) {
         const auto& newEyeInfo = newViewConfig.eyeInfo;
-        if (std::abs(newEyeInfo.ipd - m_lastEyeInfo.ipd) > 0.01f ||
+        if (std::abs(newEyeInfo.ipd - m_lastEyeInfo.ipd) > 0.0005f || // ipd is in metres
             std::abs(newEyeInfo.eyeFov[0].left - m_lastEyeInfo.eyeFov[0].left) > 0.01f ||
             std::abs(newEyeInfo.eyeFov[1].left - m_lastEyeInfo.eyeFov[1].left) > 0.01f)
         {
