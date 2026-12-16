@@ -122,7 +122,7 @@ void LatencyManager::SendTimeSync() {
 
         .fecFailureInSecond = LatencyCollector::Instance().getFecFailureInSecond(),
         .fecFailureTotal = LatencyCollector::Instance().getFecFailureTotal(),
-        .fecFailure = m_rt_state.isFecFailed.load(),
+        .fecFailure = false,
 
         .fps = LatencyCollector::Instance().getFramesInSecond()
     };
@@ -150,7 +150,7 @@ void LatencyManager::SendFrameReRenderTimeSync() {
                 
         .fecFailureInSecond = LatencyCollector::Instance().getFecFailureInSecond(),
         .fecFailureTotal = LatencyCollector::Instance().getFecFailureTotal(),
-        .fecFailure = m_rt_state.isFecFailed.load(),
+        .fecFailure = false,
 
         .fps = LatencyCollector::Instance().getFramesInSecond()
     };
