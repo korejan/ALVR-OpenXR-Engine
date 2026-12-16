@@ -337,18 +337,15 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
         const std::uint64_t trackingFrameIndex
     ) override
     {
-        if (const auto pkt = av_packet_alloc()) {
-            const std::size_t packetSize = newPacketData.size();
-            if (const auto pktBuffer = static_cast<std::uint8_t*>(av_malloc(packetSize))) {
-                std::memcpy(pktBuffer, newPacketData.data(), packetSize);
-                if (av_packet_from_data(pkt, pktBuffer, static_cast<int>(packetSize)) == 0) {
-                    using namespace std::literals::chrono_literals;
-                    constexpr static const auto QueueWaitTimeout = 500ms;
-                    m_avPacketQueue.wait_enqueue_timed({ pkt, trackingFrameIndex }, QueueWaitTimeout);
-                } else av_free(pktBuffer);
-            }
-        }
-        return true;
+        using namespace std::literals::chrono_literals;
+        constexpr static const auto QueueWaitTimeout = 500ms;
+
+        NALPacket packet{ av_packet_alloc(), trackingFrameIndex };
+        // av_new_packet also adds the padding after the data that the decoders need.
+        if (packet.data == nullptr || av_new_packet(packet.data.get(), static_cast<int>(newPacketData.size())) != 0)
+            return false;
+        std::memcpy(packet.data->data, newPacketData.data(), newPacketData.size());
+        return m_avPacketQueue.wait_enqueue_timed(std::move(packet), QueueWaitTimeout);
     }
 
     virtual bool Run(IDecoderPlugin::shared_bool& isRunningToken) override
