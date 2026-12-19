@@ -35,7 +35,6 @@ extern "C" {
 }
 
 #include "alxr_ctypes.h"
-#include "nal_utils.h"
 #include "graphicsplugin.h"
 #include "openxr_program.h"
 #include "latency_manager.h"
