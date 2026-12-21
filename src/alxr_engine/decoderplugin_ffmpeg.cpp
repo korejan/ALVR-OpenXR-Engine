@@ -511,8 +511,12 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
             if (result < 0)
             {
                 LogLibAV(Log::Level::Warning, result, "Failed to decode packet");
-                continue;
+
+                if (const auto clientCtx = m_ctx.clientCtx)
+                    clientCtx->requestIDR(DecoderIdrRequestIntervalMs);
             }
+            if (result != 0) // failed, or no frame yet
+                continue;
 
             const auto& avFrame = [&/*, isBTS = isBufferInteropSupported*/]() -> const AVFramePtr& {
                 if (isBufferInteropSupported || type == AV_HWDEVICE_TYPE_NONE)
@@ -580,49 +584,50 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
     }
 
 #if 1
+    // Returns 0 with a frame in hwFrame, 1 when there is no frame yet, negative on failure.
     inline int decode_packet(AVPacket* pPacket, AVCodecContext* pCodecContext, AVFrame* hwFrame)
     {
         int response = avcodec_send_packet(pCodecContext, pPacket);
+        int drained = AVERROR(EAGAIN);
+        if (response == AVERROR(EAGAIN)) {
+            // The decoder is full (after a failure): empty it and give the packet again.
+            while ((drained = avcodec_receive_frame(pCodecContext, hwFrame)) >= 0) {}
+            response = avcodec_send_packet(pCodecContext, pPacket);
+        }
         if (response < 0)
             return response;
 
-        while (response >= 0)
-        {
-            response = avcodec_receive_frame(pCodecContext, hwFrame);
-            if (response == AVERROR(EAGAIN) || response == AVERROR_EOF) {
-                break;
-            }
-            else if (response < 0) {
-                return response;
-            }
-            if (response >= 0)
-            {
+        response = avcodec_receive_frame(pCodecContext, hwFrame);
+        // A failure found while emptying is reported once this packet's frame is out.
+        if (drained != AVERROR(EAGAIN) && drained != AVERROR_EOF)
+            return drained;
+        if (response == AVERROR(EAGAIN) || response == AVERROR_EOF)
+            return 1;
+        if (response < 0)
+            return response;
 #if 0
-                //pFrame = hwFrame;
-                size_t planeCount = 0;
-                for (; planeCount < AV_NUM_DATA_POINTERS; ++planeCount) {
-                    if (hwFrame->data[planeCount] == nullptr)
-                        break;
-                }
-                Log::Write(Log::Level::Info, Fmt(
-                    "Frame %d (type=%c, size=%d bytes, format=%d, planes=%zu, pitch1=%d,pitch2=%d width=%d, height=%d) pts %d key_frame %d [DTS %d]",
-                    pCodecContext->frame_number,
-                    av_get_picture_type_char(hwFrame->pict_type),
-                    hwFrame->pkt_size,
-                    pCodecContext->sw_pix_fmt, //pFrame->format,
-                    planeCount,
-                    hwFrame->linesize[0], hwFrame->linesize[1],
-                    hwFrame->width,
-                    hwFrame->height,
-                    hwFrame->pts,
-                    hwFrame->key_frame,
-                    hwFrame->coded_picture_number
-                ));
-#endif
-                return 0;
-            }
+        //pFrame = hwFrame;
+        size_t planeCount = 0;
+        for (; planeCount < AV_NUM_DATA_POINTERS; ++planeCount) {
+            if (hwFrame->data[planeCount] == nullptr)
+                break;
         }
-        return -1;
+        Log::Write(Log::Level::Info, Fmt(
+            "Frame %d (type=%c, size=%d bytes, format=%d, planes=%zu, pitch1=%d,pitch2=%d width=%d, height=%d) pts %d key_frame %d [DTS %d]",
+            pCodecContext->frame_number,
+            av_get_picture_type_char(hwFrame->pict_type),
+            hwFrame->pkt_size,
+            pCodecContext->sw_pix_fmt, //pFrame->format,
+            planeCount,
+            hwFrame->linesize[0], hwFrame->linesize[1],
+            hwFrame->width,
+            hwFrame->height,
+            hwFrame->pts,
+            hwFrame->key_frame,
+            hwFrame->coded_picture_number
+        ));
+#endif
+        return 0;
     }
 #else
     int decode_packet(AVPacket* packet, AVCodecContext* avctx, AVFrame* sw_frame, AVFrame* frame)
