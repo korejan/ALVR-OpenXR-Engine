@@ -564,6 +564,9 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
 
                 if (const auto programPtr = m_ctx.programPtr) {
                     programPtr->SetRenderMode(IOpenXrProgram::RenderMode::VideoStream);
+                    // The connection may have just ended, see alxr_on_server_disconnect.
+                    if (!isRunningToken)
+                        programPtr->SetRenderMode(IOpenXrProgram::RenderMode::Lobby);
                 }
             });
 

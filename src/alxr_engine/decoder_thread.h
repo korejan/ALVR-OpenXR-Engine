@@ -48,6 +48,8 @@ public:
 	};
 	void Start(const StartCtx& ctx);
 	void Stop();
+	void RequestStop() { m_isRuningToken = false; }
+
 	bool QueuePacket(const VideoFrame& header, const std::size_t packetSize);
 
 	using VideoPacket = FECQueue::VideoPacket;

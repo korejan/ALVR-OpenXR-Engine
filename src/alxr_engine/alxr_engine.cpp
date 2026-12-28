@@ -347,6 +347,9 @@ void alxr_set_stream_config(const ALXRStreamConfig config)
 void alxr_on_server_disconnect()
 {
     gInputThread.SetConnected(false);
+#ifndef XR_DISABLE_DECODER_THREAD
+    gDecoderThread.RequestStop();
+#endif
     if (const auto programPtr = gProgram) {
         programPtr->SetRenderMode(IOpenXrProgram::RenderMode::Lobby);
     }

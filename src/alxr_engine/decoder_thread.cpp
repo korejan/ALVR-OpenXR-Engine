@@ -48,7 +48,7 @@ void XrDecoderThread::OnPacketsSkipped()
 void XrDecoderThread::Stop()
 {
 	Log::Write(Log::Level::Info, "shutting down decoder thread");
-	m_isRuningToken = false;
+	RequestStop();
 	if (m_decoderThread.joinable()) {
 		Log::Write(Log::Level::Info, "Waiting for decoder thread to shutdown...");
 		m_decoderThread.join();
