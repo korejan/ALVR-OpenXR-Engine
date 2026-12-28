@@ -38,6 +38,7 @@ extern "C" {
 #include "graphicsplugin.h"
 #include "openxr_program.h"
 #include "latency_manager.h"
+#include "nal_utils.h"
 #include "timing.h"
 #include "xr_colorspaces.h"
 
@@ -313,6 +314,10 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
     IDecoderPlugin::RunCtx m_ctx;
 
     AVPacketQueue/*Ptr*/ m_avPacketQueue;
+    // Frames are numbered as they arrive: their tracking index can repeat or go back. In steps of 2,
+    // as the lowest bit marks keyframes: CUVID sets the flag of a decoded frame also for others.
+    std::int64_t m_lastFrame = 0;
+    std::atomic<std::int64_t> m_lastRefusedFrame{ 0 };
     AVPixelFormat        m_hwPixFmt = AV_PIX_FMT_NONE;
     
     virtual ~FFMPEGDecoderPlugin() override {}
@@ -344,12 +349,18 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
         using namespace std::literals::chrono_literals;
         constexpr static const auto QueueWaitTimeout = 500ms;
 
+        m_lastFrame += 2;
         NALPacket packet{ av_packet_alloc(), trackingFrameIndex };
         // av_new_packet also adds the padding after the data that the decoders need.
-        if (packet.data == nullptr || av_new_packet(packet.data.get(), static_cast<int>(newPacketData.size())) != 0)
-            return false;
-        std::memcpy(packet.data->data, newPacketData.data(), newPacketData.size());
-        return m_avPacketQueue.wait_enqueue_timed(std::move(packet), QueueWaitTimeout);
+        if (packet.data != nullptr && av_new_packet(packet.data.get(), static_cast<int>(newPacketData.size())) == 0) {
+            std::memcpy(packet.data->data, newPacketData.data(), newPacketData.size());
+            // The decoder may return the frame only with a later packet: this tells which one it is.
+            packet.data->pts = m_lastFrame | std::int64_t(is_idr(newPacketData, m_ctx.config.codecType));
+            if (m_avPacketQueue.wait_enqueue_timed(std::move(packet), QueueWaitTimeout))
+                return true;
+        }
+        m_lastRefusedFrame = m_lastFrame;
+        return false;
     }
 
     virtual bool Run(IDecoderPlugin::shared_bool& isRunningToken) override
@@ -492,6 +503,7 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
         using namespace std::literals::chrono_literals;
         static constexpr const auto QueueWaitTimeout = 500ms;
         std::size_t planeCount = 0;
+        std::int64_t lastFailedFrame = 0;
         std::once_flag once_flag{};
         while (isRunningToken)
         {
@@ -502,12 +514,6 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
             assert(nalPacket.data != nullptr);
             const auto& pkt = nalPacket.data;
 
-            using namespace std::chrono;
-            using ClockType = XrSteadyClock;
-            static_assert(ClockType::is_steady);
-            using microseconds64 = duration<std::uint64_t, std::chrono::seconds::period>;
-            pkt->pts = duration_cast<microseconds64>(ClockType::now().time_since_epoch()).count();
-
             LatencyCollector::Instance().decoderInput(nalPacket.frameIndex);
             const auto result = decode_packet(pkt.get(), codecCtx.get(), hwFrame.get());
             LatencyCollector::Instance().decoderOutput(nalPacket.frameIndex);
@@ -516,6 +522,9 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
             {
                 LogLibAV(Log::Level::Warning, result, "Failed to decode packet");
 
+                // CUVID reports a failure before the frames ahead of it are out, threaded decoders in order.
+                if (codecCtx->thread_count == 1)
+                    lastFailedFrame = pkt->pts;
                 if (const auto clientCtx = m_ctx.clientCtx)
                     clientCtx->requestIDR(DecoderIdrRequestIntervalMs);
             }
@@ -553,17 +562,23 @@ struct FFMPEGDecoderPlugin final : public IDecoderPlugin {
                 assert(avFrame->color_trc == AVCOL_TRC_IEC61966_2_1 || avFrame->color_trc == AVCOL_TRC_UNSPECIFIED);
                 std::invoke(CreateVideoTextures, graphicsPluginPtr, info);
 
-                if (const auto clientCtx = m_ctx.clientCtx) {
-                    clientCtx->setWaitingNextIDR(false);
-                    if (const auto programPtr = m_ctx.programPtr) {
-                        programPtr->SetRenderMode(IOpenXrProgram::RenderMode::VideoStream);
-                    }
+                if (const auto programPtr = m_ctx.programPtr) {
+                    programPtr->SetRenderMode(IOpenXrProgram::RenderMode::VideoStream);
                 }
             });
 
+            // A decoded keyframe answers earlier requests. Told here, not when it arrives: one that
+            // cannot be decoded must not cancel its own request.
             if (IsDamaged(*hwFrame)) {
                 if (const auto clientCtx = m_ctx.clientCtx)
                     clientCtx->requestIDR(DecoderIdrRequestIntervalMs);
+            } else if ((hwFrame->pts & 1) != 0) {
+                if (const auto clientCtx = m_ctx.clientCtx) {
+                    clientCtx->setWaitingNextIDR(false);
+                    // A later frame was refused or failed meanwhile: that takes another keyframe.
+                    if (hwFrame->pts < std::max(lastFailedFrame, m_lastRefusedFrame.load()))
+                        clientCtx->requestIDR(DecoderIdrRequestIntervalMs);
+                }
             }
 
             const std::size_t uvHeight = static_cast<std::size_t>(avFrame->height / 2);
